@@ -526,8 +526,17 @@
   
     html {color-scheme:light}
     .dark {color-scheme:dark}
-    .dark .brand {filter:invert(1)}
-    img.brand {width:min(42%,190px);height:auto;margin-left:-2.5%}
+    .top .brand{font:900 clamp(32px,9vw,42px)/1 Georgia,"Times New Roman",serif;letter-spacing:-.07em;color:#101114;-webkit-text-stroke:.022em;white-space:nowrap}
+    .dark .top .brand{color:#fff}
+    .dark body{--sub:#c1ccda;--green:#185bc6}
+    .dark .danger{color:#ff9999}
+    .dark input,.dark select,.dark textarea,.dark button:not(.primary):not(.active){color:var(--ink)}
+    .welcome{padding-left:1.4em;line-height:1.55}
+    .welcome li{padding:6px 0 6px 4px}
+    .welcome li::marker{color:var(--accent);font-weight:bold}
+    label.hideTip{display:flex;align-items:center;gap:10px;min-height:48px;color:var(--ink)}
+    .hideTip input{width:21px;height:21px;min-height:0;margin:0;accent-color:var(--accent)}
+    #tipDone{width:100%}
     .top {gap:6px}
     .top small {margin-left:auto;text-align:right;overflow-wrap:anywhere}
     #settings {padding:0;min-width:44px;background:transparent}
@@ -583,7 +592,7 @@
     }
   </script>
   <header class="top">
-    <div class="brand"><img width="155" src="./public/word.png" alt="NameS"></div>
+    <div class="brand">NameS</div>
     <small id="mode">이 기기에만 저장</small>
     <button id="settings" aria-label="환경설정" onclick="openPrefs()"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4l.7 2.7 2 .9 2.5-1.2 2 3.5-2 2V14l2 2-2 3.5-2.5-1.2-2 .9L14 22h-4l-.7-2.8-2-.9-2.5 1.2-2-3.5 2-2V9.9l-2-2 2-3.5 2.5 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
   </header>
@@ -1707,19 +1716,44 @@
       e.preventDefault();
       promptEvent = e;
     });
-    function install() {
-      if (promptEvent) {
-        promptEvent.prompt();
-        promptEvent = null;
-      } else
-        show(
-          "홈 화면 바로가기 추가",
-          "<p>Android · Chrome 오른쪽 위 ⋮ 메뉴에서 홈 화면에 추가를 선택하세요.</p><p>iPhone · Safari 공유 메뉴에서 홈 화면에 추가를 선택하세요.</p><p>설치 후 홈 화면에서 실행한 뒤 명함을 등록하세요. 브라우저에 따라 저장 공간이 분리됩니다.</p>",
-        );
+    function hiddenTip(key){
+      try{return localStorage.getItem("names.tip."+key)==="1"}catch{return false}
     }
+    function tip(key,title,content,action="닫기"){
+      show(title,content+'<label class="hideTip"><input type="checkbox" id="hideTip">더 이상 보지 않기</label><button id="tipDone" class="primary">'+action+'</button>')
+      $("hideTip").onchange=e=>{
+        try{localStorage.setItem("names.tip."+key,e.target.checked?"1":"0")}catch{}
+      }
+      $("tipDone").onclick=()=>{
+        requestClose()
+        if(key==="install"&&promptEvent)nativeInstall()
+      }
+    }
+    function welcome(){
+      const key=(matchMedia("(display-mode: standalone)").matches||navigator.standalone)?"standalone":"welcome"
+      if(!D.open&&!hiddenTip(key))tip(key,"NameS에 오신 걸 환영해요",`
+        <ol class="welcome"><li>오늘 받은 종이 명함을 휴대폰 사진 한 장으로 저장하세요.</li>
+        <li>“어디 뒀더라? 누구였지?” 이름이 생각나지 않아도 회사나 팀으로 찾을 수 있어요.</li>
+        <li>사진과 명함 정보는 이 기기의 브라우저에만 저장돼요.</li>
+        <li>로그인도 광고도 없이 바로 시작하세요.</li></ol>`)
+    }
+    function nativeInstall(){
+      const event=promptEvent
+      promptEvent=null
+      event.prompt()
+    }
+    function install() {
+      if(hiddenTip("install")){
+        if(promptEvent)return nativeInstall()
+        show("홈 화면 바로가기 추가",instructions)
+        return
+      }
+      tip("install","홈 화면 바로가기 추가",instructions,promptEvent?"홈 화면에 추가":"닫기")
+    }
+    const instructions=`<p>Android에서는 Chrome의 ⋮ 메뉴, iPhone에서는 Safari의 공유 메뉴에서 ‘홈 화면에 추가’를 선택하세요.</p><p>브라우저와 홈 화면 앱의 저장 공간이 다를 수 있어요. 설치 후 아이콘을 열어 명함을 등록하세요.</p>`
     if ("serviceWorker" in navigator)
       navigator.serviceWorker.register("./sw.js");
-    boot().catch(() => {
+    boot().then(welcome).catch(() => {
       document.body.textContent =
         "저장소를 열 수 없습니다. 일반 브라우저에서 다시 열어주세요.";
     });
