@@ -838,30 +838,187 @@
         });
       };
     }
+
+    // Score whole labels and adjacent fragments separately. OCR often merges columns.
+    function identity(text) {
+      const result = ["", "", "", ""],
+        scores = [0, 0, 0, 0];
+      const offer = (i, x, n) => {
+        if (x && n > scores[i]) {
+          scores[i] = n;
+          result[i] = x;
+        }
+      };
+      const surname =
+        /^(남궁|황보|제갈|선우|[김이박최정강조윤장임한오서신권황안송전고문손양명홍유류하진차배백허남심노로정곽성우주구민나지엄채원천방공현함변염여추도소석선설마길연위표탁금옥육인맹제모라빈경복부피진반장])/;
+      const title =
+        /^(대표이사|대표|부사장|사장|회장|전무|상무|이사|부장|차장|과장|팀장|대리|사원|실장|본부장|소장|센터장|국장|원장|교수|박사|수석|책임|선임|사무관|서기관|주무관|주사|사무직|군무원|군수관|연구관|연구사|중장|소장|준장|대령|중령|소령|대위|중위|소위|준위|원사|상사|중사|하사|(?:수석|책임|선임|전문)?(?:매니저|연구위원|연구관|위원|엔지니어|연구원)|CEO|CTO)$/i;
+      const org =
+        /(연구원|진흥원|품질원|기술원|개발원|교육원|평가원|지원단|연구소|연구센터|위원회|재단|협회|대학교|대학|학교|병원|공사|공단|기업|회사|은행|그룹|홀딩스|테크|시스템즈?|솔루션즈?|산업|전자|건설|정보통신|중공업|테크놀로지|디펜스|항공우주산업|사령부|본부|사단|여단|연대|대대|국방부|부처|청|도청|시청|군청|구청|특별시|광역시|부)$/;
+      const team =
+        /(팀|본부|부서|사업부|사업단|사업실|처|담당관|과|실|기획부|개발부|지원부)$/;
+      const person = (x) =>
+        /^[가-힣]{2,4}$/.test(x) &&
+        surname.test(x) &&
+        !/^(한국|대한민국|국립|서울특별|전국|재단법인|주식회사)/.test(x) &&
+        !title.test(x) &&
+        !team.test(x) &&
+        !/(청|연구원|대학교|센터|시스템|공사|법인|기업|본부|주식회사|입니다|합니다)$/.test(
+          x,
+        );
+      const lines = text
+        .normalize("NFKC")
+        .split(/\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      lines.forEach((line, index) => {
+        let clean = line
+          .replace(
+            /(?:\s+\d{5,}|https?:|www\.|[\w.+-]+@|(?:tel|fax|mobile|전화|휴대폰)\s*[:：]|0\d{1,2}[- )]\d{3}).*/i,
+            "",
+          )
+          .trim();
+        if (
+          !clean ||
+          /\d{5}|(?:시|도)\s+\S+(?:시|구|군)\s|(?:로|길)\s*\d/.test(clean)
+        )
+          return;
+        const explicit =
+          /^(?:회사명?|기관명?|소속기관|소속|법인명)\s*[:：]/.test(clean);
+        clean = clean.replace(
+          /^(?:회사명?|기관명?|소속기관|소속|법인명|이름|성명|직급|직책|부서명?)\s*[:：]\s*/,
+          "",
+        );
+        const parts = clean
+          .replace(/\(주\)/g, "㈜")
+          .split(/[|·•,:;\/()[\]<>]+|\s{2,}/)
+          .flatMap((x) => {
+            let a = x.trim().split(/\s+/),
+              b = [];
+            for (let t of a) {
+              if (
+                /^[가-힣]$/.test(t) &&
+                /^[가-힣]{1,2}$/.test(b.at(-1) || "") &&
+                !title.test(b.at(-1))
+              )
+                b[b.length - 1] += t;
+              else b.push(t);
+            }
+            return b;
+          });
+        const full = parts.join("");
+        if (explicit) offer(2, full, 115);
+        function classify(x, whole = false) {
+          if (!x || x.length > 42 || !/[가-힣A-Za-z]/.test(x)) return;
+          if (title.test(x)) {
+            offer(1, x, 45);
+            return;
+          }
+          if (
+            /^(?:㈜|주식회사|사단법인|재단법인).+|.+(?:㈜|주식회사)$/.test(x) &&
+            !team.test(x)
+          )
+            offer(2, x, whole && parts.length > 1 ? 85 : 98);
+          if (!/^[가-힣a-zA-Z0-9&]+$/.test(x)) return;
+          for (let n = 2; n <= 4; n++) {
+            let head = x.slice(0, n),
+              tail = x.slice(-n);
+            if (
+              (person(head) && title.test(x.slice(n))) ||
+              (person(tail) && title.test(x.slice(0, -n)))
+            ) {
+              const first = person(head) && title.test(x.slice(n));
+              offer(0, first ? head : tail, 100);
+              offer(1, first ? x.slice(n) : x.slice(0, -n), 100);
+              return;
+            }
+          }
+          if (
+            team.test(x) &&
+            x.length > 1 &&
+            !/^(육군|해군|공군|합동참모)본부$/.test(x)
+          ) {
+            offer(3, x, whole ? 50 : 80);
+            if (!/사령부$|합동참모본부$|육군본부$|해군본부$|공군본부$/.test(x))
+              return;
+          }
+          if (
+            (org.test(x) && x.length > 2) ||
+            (parts.length === 1 &&
+              /^[A-Z]{2,8}$/.test(x) &&
+              !/^(TEL|FAX|HP|FAXNO|MOBILE|EMAIL|E|PHONE)$/.test(x))
+          ) {
+            offer(2, x, whole && parts.length > 1 ? 75 : 90);
+            return;
+          }
+          if (person(x))
+            offer(
+              0,
+              x,
+              (/^(성명|이름)/.test(line)
+                ? 105
+                : parts.some((y) => title.test(y))
+                  ? 95
+                  : 65) + (x.length === 3 ? 8 : 0),
+            );
+          else if (
+            index < 3 &&
+            whole &&
+            /^[가-힣A-Za-z&]{3,20}$/.test(x) &&
+            !parts.some((y) => person(y) || title.test(y) || team.test(y)) &&
+            !/^(주소|이메일|모바일|전화번호|휴대전화|연락처|TEL|FAX|Mobile|Email|주식회사)$/i.test(
+              x,
+            )
+          )
+            offer(2, x, 30 - index);
+        }
+        parts.forEach((x) => classify(x));
+        classify(full, true);
+        if (/^(?:㈜|주식회사|사단법인|재단법인)$/.test(parts[0]) && parts[1])
+          offer(2, parts[0] + parts[1], 101);
+        if (
+          parts.length > 1 &&
+          parts.some((y) => title.test(y)) &&
+          /^[가-힣]{3}$/.test(parts[0]) &&
+          !org.test(parts[0]) &&
+          !team.test(parts[0]) &&
+          !title.test(parts[0])
+        )
+          offer(0, parts[0], 62);
+
+        // Spaced names and titles, including a separate English transliteration.
+        for (const k of clean.matchAll(/[가-힣](?:\s*[가-힣])*/g)) {
+          let x = k[0].replace(/\s/g, "");
+          classify(x, true);
+          for (let j = 2; j <= x.length - 2; j++) {
+            const a = x.slice(0, j),
+              b = x.slice(j);
+            if (
+              team.test(b) &&
+              org.test(a) &&
+              a.length >= 3 &&
+              !/^(사업|기획)$/.test(a)
+            ) {
+              offer(2, a, 93);
+              offer(3, b, 83);
+              break;
+            }
+            if (team.test(a) && person(b)) {
+              offer(3, a, 85);
+              offer(0, b, 78);
+            }
+          }
+        }
+      });
+      if (result[2] === result[0]) result[2] = "";
+      return { result, scores };
+    }
     function parse(t) {
-      let v = fields.map(() => ""),
-        fallback = "";
+      let v = fields.map(() => "");
+      identity(t).result.forEach((x, i) => (v[i] = x));
       for (let line of t.split("\n")) {
         let s = line.replace(/\s/g, "").replace(/[‐‑–—−~]+-?/g, "-"),
           m;
-        if (
-          (m = s.match(
-            /(대위|소령|중령|대령|중위|소위|상사|중사|하사|사무관|주무관|연구원|대표이사|대표|이사|부장|차장|과장|팀장|대리|사원|교수)([가-힣]{2,4})$/,
-          ))
-        ) {
-          v[1] = m[1];
-          v[0] = m[2];
-          continue;
-        }
-        if (
-          (m = s.match(
-            /^([가-힣]{2,4})(팀장|과장|부장|대리|대표|이사|차장|사원|연구원|주무관|사무관)$/,
-          ))
-        ) {
-          v[0] = m[1];
-          v[1] = m[2];
-          continue;
-        }
         if (
           (m = line.match(
             /(?:\d{5}\s*)?[가-힣]{2,8}(?:도|시)\s+[가-힣]+(?:시|구|군)\s+.*$/,
@@ -885,17 +1042,7 @@
                 : 5;
           v[i] = "0" + p.slice(1).join("-");
         }
-        if (/^[가-힣A-Za-z0-9]+(팀|본부|부서|사업부|과|실)$/.test(s)) v[3] = s;
-        else if (
-          /(청|회사|기업|대학교|센터|병원|공사|연구소|그룹|은행|부|공단|테크)$/.test(
-            s,
-          ) ||
-          s.startsWith("(주)")
-        )
-          v[2] = s;
-        else if (/^[가-힣]{2,4}$/.test(s) && !fallback) fallback = s;
       }
-      v[0] ||= fallback;
       return v;
     }
     function fill() {
@@ -922,7 +1069,10 @@
       $("status").textContent = "사진 준비 중…";
       try {
         let img = await createImageBitmap(file);
-        if (!active()) return;
+        if (!active()) {
+          img.close();
+          return;
+        }
         function resize(max) {
           let canvas = document.createElement("canvas"),
             r = Math.min(1, max / Math.max(img.width, img.height));
@@ -941,7 +1091,7 @@
         photo = resize(960).toDataURL("image/jpeg", 0.88);
         $("preview").src = photo;
         $("preview").hidden = false;
-        let source = resize(1800);
+        let source = resize(2000);
         img.close();
         $("status").textContent = "기기에서 글자를 읽고 있어요…";
         let base = new URL(".", location.href).href;
@@ -953,13 +1103,48 @@
           workerBlobURL: false,
         });
         let w = await worker;
-        await w.setParameters({ tessedit_pageseg_mode: "6" });
-        let r = await w.recognize(source);
         if (!active()) return;
-        $("raw").value = r.data.text;
-        fill();
+        const read = async (mode, canvas) => {
+          await w.setParameters({ tessedit_pageseg_mode: mode });
+          return (await w.recognize(canvas)).data.text;
+        };
+        const primary = await read("6", source);
+        if (!active()) return;
+        const first = identity(primary);
+        let raw = primary;
+        if (first.scores[0] < 70 || first.scores[2] < 70) {
+          $("status").textContent = "이름과 소속을 다시 확인하고 있어요…";
+          try {
+            const gray = document.createElement("canvas");
+            const scale = Math.min(
+              2,
+              2000 / Math.max(source.width, source.height),
+            );
+            gray.width = source.width * scale;
+            gray.height = source.height * scale;
+            const ctx = gray.getContext("2d");
+            ctx.filter = "grayscale(100%) contrast(140%)";
+            ctx.drawImage(source, 0, 0, gray.width, gray.height);
+            const extra = await read("11", gray);
+            if (!active()) return;
+            raw += "\n" + extra;
+          } catch {
+            if (!active()) return;
+          }
+        }
+        $("raw").value = raw;
+        const combined = identity(raw),
+          values = parse(primary),
+          other = parse(raw);
+        values.forEach((x, i) => {
+          let f = $("f" + i);
+          if (!f.value)
+            f.value = auto[i] = i < 4 ? combined.result[i] : x || other[i];
+        });
         $("status").textContent =
-          "빈칸에 인식 결과를 넣었습니다. 이름과 번호를 확인하세요.";
+          !$("f0").value || !$("f2").value
+            ? "이름 또는 기관을 찾지 못했어요. 아래 인식한 글자와 사진을 확인하세요."
+            : "이름과 소속, 번호가 사진과 일치하는지 확인하세요.";
       } catch {
         if (active())
           $("status").textContent =

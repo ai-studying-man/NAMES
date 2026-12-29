@@ -10,13 +10,31 @@ const assets = [
   "eng.traineddata",
   "tesseract-core-lstm.wasm.js",
 ].map((x) => new URL(x, self.registration.scope).href);
+const cacheName = "names-v2-ocr";
 self.oninstall = (e) =>
-  e.waitUntil(caches.open("names-v1").then((c) => c.addAll(assets)));
+  e.waitUntil(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      await cache.addAll(
+        assets.map((url) => new Request(url, { cache: "reload" })),
+      );
+      await self.skipWaiting();
+    })(),
+  );
+self.onactivate = (e) =>
+  e.waitUntil(
+    (async () => {
+      const old = await caches.open("names-v1");
+      await Promise.all(assets.map((url) => old.delete(url)));
+      await self.clients.claim();
+    })(),
+  );
 self.onfetch = (e) => {
-  if (assets.includes(e.request.url))
+  if (e.request.method === "GET" && assets.includes(e.request.url)) {
     e.respondWith(
       caches
-        .open("names-v1")
+        .open(cacheName)
         .then(async (c) => (await c.match(e.request)) || fetch(e.request)),
     );
+  }
 };
