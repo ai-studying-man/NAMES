@@ -1,1 +1,5 @@
-*.sqlite3*\n__pycache__/\n*.vcf\n.env*\nnode_modules/
+*.sqlite3*
+__pycache__/
+*.vcf
+.env*
+node_modules/
