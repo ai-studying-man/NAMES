@@ -1,7 +1,7 @@
 const assets = [
   "./",
   "index.html",
-  "192.png", "word.png",
+  "192.png",
   "512.png",
   "manifest.webmanifest",
   "worker.min.js",
@@ -10,7 +10,7 @@ const assets = [
   "eng.traineddata",
   "tesseract-core-lstm.wasm.js",
 ].map((x) => new URL(x, self.registration.scope).href);
-const cacheName = "names-v4-display";
+const cacheName = "names-v5-welcome";
 self.oninstall = (e) =>
   e.waitUntil(
     (async () => {
@@ -24,7 +24,7 @@ self.oninstall = (e) =>
 self.onactivate = (e) =>
   e.waitUntil(
     (async () => {
-      for (const key of ["names-v1", "names-v2-ocr", "names-v3-batch"]) {
+      for (const key of ["names-v1", "names-v2-ocr", "names-v3-batch","names-v4-display"]) {
         const old = await caches.open(key);
         await Promise.all(assets.map((url) => old.delete(url)));
       }
