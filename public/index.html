@@ -469,6 +469,60 @@
         position: static;
       }
     }
+
+    .draft {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      margin: 12px 0;
+      scroll-margin-top: 70px;
+      overflow-wrap: anywhere;
+    }
+    .review {
+      width: 100%;
+      min-height: 76px;
+      justify-content: flex-start;
+      text-align: left;
+      padding: 10px;
+      gap: 9px;
+    }
+    .review strong {
+      background: var(--mint);
+      color: var(--accent);
+      padding: 4px 8px;
+      border-radius: 10px;
+    }
+    .review img {
+      width: 54px;
+      height: 44px;
+      object-fit: contain;
+      border-radius: 6px;
+    }
+    .review b,
+    .review small {
+      display: block;
+    }
+    .review span:first-of-type {
+      flex: 1;
+      min-width: 0;
+    }
+    .review:disabled {
+      cursor: default;
+    }
+    .review:disabled span:last-child {
+      visibility: hidden;
+    }
+    .editor {
+      padding: 0 12px 12px;
+    }
+    .editor .photo {
+      cursor: default;
+    }
+    .editor .row {
+      position: static;
+    }
+    .editor button.primary {
+      flex: 1.6;
+    }
   </style>
   <header class="top">
     <div class="brand">NAME<em>s</em></div>
@@ -490,7 +544,7 @@
   </section>
   <div class="tools">
     <div class="row">
-      <button class="primary" onclick="edit()">＋ 명함 추가</button
+      <button class="primary" onclick="chooseAdd()">＋ 명함 추가</button
       ><button onclick="toggleSearch()">
         <svg
           width="20"
@@ -586,7 +640,7 @@
       }
       render();
     }
-    async function commit(next, again = false) {
+    async function commit(next, again = false, keep = false) {
       try {
         if (local) await api("PUT", next);
         else
@@ -600,7 +654,8 @@
         if (!S.cats.includes(filter)) filter = "";
         render();
         if (again) manage();
-        else D.close();
+        else if (!keep) D.close();
+        return true;
       } catch {
         alert("저장 실패 · 남은 공간과 실행 환경을 확인하세요.");
       }
@@ -701,7 +756,10 @@
     }
     history.scrollRestoration = "manual";
     window.addEventListener("popstate", () => {
-      if (D.open) D.close();
+      if (D.open) {
+        requestClose();
+        if (D.open) history.pushState({ sheet: true }, "");
+      }
     });
     D.addEventListener("close", () => {
       seq++;
@@ -714,7 +772,7 @@
       D.innerHTML =
         "<header><h2>" +
         title +
-        '</h2><button aria-label="닫기" onclick="D.close()">✕</button></header>' +
+        '</h2><button aria-label="닫기" onclick="requestClose()">✕</button></header>' +
         html;
       if (!D.open) D.showModal();
       D.scrollTop = 0;
@@ -1054,6 +1112,411 @@
         }
       });
     }
+    function chooseAdd() {
+      show(
+        "명함 추가",
+        `<p>사진 한 장에 명함 하나가 보이도록 준비해 주세요.</p>
+ <div class="row"><button onclick="edit()">1장 추가</button>
+ <button class="primary" onclick="$('many').click()">여러 장 추가</button></div>
+ <input hidden id="many" type="file" multiple accept="image/*" onchange="startBatch([...this.files])">
+ <p>여러 장은 자동으로 자른 뒤 각각 인식해요. 직접 저장한 명함만 남습니다.</p>`,
+      );
+    }
+
+    // Estimate the card against a uniform background at thumbnail resolution.
+    // Keep the full frame if the silhouette is ambiguous or touches an edge.
+    function cardBounds(img) {
+      const canvas = document.createElement("canvas"),
+        scale = 240 / Math.max(img.width, img.height);
+      const w = (canvas.width = Math.round(img.width * scale)),
+        h = (canvas.height = Math.round(img.height * scale));
+      if (Math.min(w, h) < 60) return null;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+      const px = ctx.getImageData(0, 0, w, h).data;
+      const rim = [];
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+          if (Math.min(x, y, w - 1 - x, h - 1 - y) < 3)
+            rim.push(4 * (y * w + x));
+      const median = (a) => a.sort((a, b) => a - b)[a.length >> 1];
+      const bg = [0, 1, 2].map((i) => median(rim.map((j) => px[j + i])));
+      const delta = (j) =>
+        Math.max(
+          Math.abs(px[j] - bg[0]),
+          Math.abs(px[j + 1] - bg[1]),
+          Math.abs(px[j + 2] - bg[2]),
+        );
+      const threshold = Math.max(24, median(rim.map(delta)) * 3 + 10);
+      const mask = new Uint8Array(w * h);
+      for (let i = 0; i < mask.length; i++) mask[i] = delta(i * 4) > threshold;
+      let best = [];
+      for (let i = 0; i < mask.length; i++) {
+        if (!mask[i]) continue;
+        const q = [i];
+        mask[i] = 0;
+        for (let j = 0; j < q.length; j++) {
+          let p = q[j];
+          for (const n of [p - w, p + w, p - 1, p + 1]) {
+            if (!mask[n] || Math.abs((n % w) - (p % w)) > 1) continue;
+            mask[n] = 0;
+            q.push(n);
+          }
+        }
+        if (q.length > best.length) best = q;
+      }
+      if (best.length < w * h * 0.12) return null;
+      let box;
+      for (let angle = -30; angle <= 30; angle++) {
+        const a = (angle * Math.PI) / 180,
+          c = Math.cos(a),
+          s = Math.sin(a);
+        let l = Infinity,
+          r = -Infinity,
+          t = Infinity,
+          b = -Infinity;
+        for (let i of best) {
+          let x = (i % w) + 0.5,
+            y = Math.floor(i / w) + 0.5,
+            u = x * c + y * s,
+            v = y * c - x * s;
+          l = Math.min(l, u);
+          r = Math.max(r, u);
+          t = Math.min(t, v);
+          b = Math.max(b, v);
+        }
+        const width = r - l + 1,
+          height = b - t + 1,
+          area = width * height;
+        if (!box || area < box.area)
+          box = {
+            area,
+            width,
+            height,
+            a,
+            x: ((l + r) * c - (t + b) * s) / 2,
+            y: ((l + r) * s + (t + b) * c) / 2,
+          };
+      }
+      const { area, width, height, a, x, y } = box,
+        ratio = Math.max(width, height) / Math.min(width, height);
+      if (
+        best.length / area < 0.74 ||
+        ratio < 1.35 ||
+        ratio > 2.15 ||
+        best.some(
+          (i) => i % w < 1 || i % w >= w - 1 || i < w || i >= w * (h - 1),
+        )
+      )
+        return null;
+      return {
+        x: x / scale,
+        y: y / scale,
+        width: (width + 3) / scale,
+        height: (height + 3) / scale,
+        a,
+      };
+    }
+    function renderCard(img, box, max) {
+      const { width, height, x, y, a } = box || {
+        width: img.width,
+        height: img.height,
+        x: img.width / 2,
+        y: img.height / 2,
+        a: 0,
+      };
+      const c = document.createElement("canvas"),
+        r = Math.min(1, max / Math.max(width, height));
+      c.width = Math.max(1, Math.round(width * r));
+      c.height = Math.max(1, Math.round(height * r));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.scale(r, r);
+      ctx.rotate(-a);
+      ctx.drawImage(img, -x, -y);
+      return c;
+    }
+    let batch = null;
+    function stopBatch() {
+      const old = batch;
+      batch = null;
+      if (old)
+        for (const pending of old.workers)
+          pending.then((w) => w.terminate()).catch(() => {});
+    }
+    function requestClose() {
+      if (batch?.writing) return;
+      if (
+        batch?.items.some((x) => !x.saved && !x.skip) &&
+        !confirm("저장하지 않은 명함은 사라집니다. 닫을까요?")
+      )
+        return;
+      const wasBatch = !!batch;
+      stopBatch();
+      D.close();
+      if (wasBatch) D.replaceChildren();
+    }
+    D.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      requestClose();
+    });
+    function startBatch(files) {
+      if (!files.length) return;
+      show(
+        "여러 장 추가",
+        '<p id="progress" role="status"></p><div id="queue"></div><p>검토 후 각 명함의 저장 버튼을 눌러 주세요.</p><button id="finish" onclick="requestClose()">닫기</button>',
+      );
+      const job = (batch = {
+        workers: [],
+        writing: false,
+        items: files.map((file, i) => ({
+          file,
+          i,
+          v: fields.map(() => ""),
+          cat: filter || S.cats[1] || S.cats[0],
+          stage: "대기 중",
+        })),
+      });
+      for (const item of job.items) {
+        const el = (item.el = document.createElement("article"));
+        el.className = "draft";
+        el.innerHTML = `<button class="review" aria-expanded="false"><strong>${item.i + 1}</strong><img hidden alt=""><span><b></b><small></small></span><span aria-hidden="true">⌄</span></button><div class="editor" hidden></div>`;
+        $("queue").append(el);
+        el.querySelector(".review").onclick = () => toggleReview(job, item);
+        refresh(job, item);
+      }
+      let next = 0;
+      async function lane() {
+        let pending;
+        while (batch === job && next < job.items.length) {
+          const item = job.items[next++];
+          item.stage = "사진 정리 중";
+          refresh(job, item);
+          let img;
+          try {
+            img = await createImageBitmap(item.file);
+            if (batch !== job) return;
+            const box = cardBounds(img);
+            item.original = renderCard(img, null, 960).toDataURL(
+              "image/jpeg",
+              0.88,
+            );
+            item.crop = box
+              ? renderCard(img, box, 960).toDataURL("image/jpeg", 0.88)
+              : null;
+            item.useCrop = !!box;
+            const source = renderCard(img, box, 2000);
+            img.close();
+            img = null;
+            item.stage = "글자 인식 중";
+            refresh(job, item);
+            if (!pending) {
+              pending = newReader();
+              job.workers.push(pending);
+            }
+            const data = await recognize(
+              source,
+              await pending,
+              () => batch === job,
+              () => {
+                item.stage = "소속 재확인 중";
+                refresh(job, item);
+              },
+            );
+            if (!data || job !== batch) return;
+            item.v = data.v;
+            item.raw = data.raw;
+            item.stage = "검토 대기";
+          } catch {
+            item.stage = item.original
+              ? "인식 실패 · 직접 입력"
+              : "사진을 열 수 없어요";
+          } finally {
+            img?.close();
+            item.file = null;
+          }
+          if (batch !== job) return;
+          item.done = true;
+          refresh(job, item);
+        }
+        if (pending && batch === job) {
+          job.workers = job.workers.filter((x) => x !== pending);
+          pending.then((w) => w.terminate()).catch(() => {});
+        }
+      }
+      for (
+        let i = 0;
+        i < Math.min(files.length, navigator.deviceMemory <= 2 ? 1 : 2);
+        i++
+      )
+        lane();
+    }
+    function refresh(job, item) {
+      if (job !== batch) return;
+      const { el } = item,
+        thumb = el.querySelector("img");
+      const src = item.useCrop ? item.crop : item.original;
+      if (src) {
+        thumb.src = src;
+        thumb.hidden = false;
+      }
+      el.querySelector("b").textContent = item.v[0] || "명함 " + (item.i + 1);
+      el.querySelector("small").textContent = [item.v[2], item.stage]
+        .filter(Boolean)
+        .join(" · ");
+      el.querySelector(".review").disabled =
+        !item.done || item.saved || item.skip;
+      const n = job.items.length,
+        saved = job.items.filter((x) => x.saved).length;
+      $("progress").textContent =
+        `처리 ${job.items.filter((x) => x.done).length}/${n}장 · 저장 ${saved}장`;
+      $("finish").textContent = job.items.every((x) => x.saved || x.skip)
+        ? "완료"
+        : "닫기";
+    }
+    function toggleReview(job, item) {
+      if (job !== batch || job.writing) return;
+      const panel = item.el.querySelector(".editor"),
+        open = panel.hidden;
+      for (const x of job.items) {
+        x.el.querySelector(".editor").hidden = true;
+        x.el.querySelector(".review").setAttribute("aria-expanded", "false");
+      }
+      if (!open) return;
+      panel.hidden = false;
+      item.el.querySelector(".review").setAttribute("aria-expanded", "true");
+      panel.innerHTML = `<p>${item.i + 1}번 명함 · ${item.crop ? "자동 자르기와 원본을 비교하세요." : "전체 사진을 사용합니다."}</p>
+ <img class="photo" alt="저장할 사진" ${item.original ? "" : "hidden"}>
+ <button class="switch" ${item.crop ? "" : "hidden"}></button>
+ <details><summary>인식한 글자 보기</summary><p style="white-space:pre-wrap">${esc(item.raw)}</p></details>
+ <form><label>카테고리<select>${S.cats.map((c) => "<option>" + esc(c) + "</option>").join("")}</select></label>
+ ${fields.map((x, i) => "<label>" + x + (i === 9 ? "<textarea></textarea>" : "<input " + (i === 0 ? 'required pattern=".*\\S.*"' : "") + ' type="' + (i >= 4 && i <= 6 ? "tel" : "text") + '">') + "</label>").join("")}
+ <div class="row"><button type="button" class="skip">제외</button><button class="primary" type="submit">${item.i + 1}번 저장</button></div></form>`;
+      const swap = panel.querySelector(".switch"),
+        select = panel.querySelector("select");
+      function preview() {
+        if (item.original)
+          panel.querySelector("img").src = item.useCrop
+            ? item.crop
+            : item.original;
+        swap.textContent = item.useCrop ? "원본 사용" : "자동 자르기 사용";
+      }
+      preview();
+      swap.onclick = () => {
+        item.useCrop = !item.useCrop;
+        preview();
+        refresh(job, item);
+      };
+      select.value = item.cat;
+      select.onchange = () => (item.cat = select.value);
+      panel.querySelectorAll("input,textarea").forEach((f, i) => {
+        f.value = item.v[i];
+        f.oninput = () => {
+          item.v[i] = f.value;
+          refresh(job, item);
+        };
+      });
+      function finish(saved) {
+        item.saved = saved;
+        item.skip = !saved;
+        item.stage = saved ? "저장 완료" : "제외됨";
+        panel.hidden = true;
+        panel.replaceChildren();
+        item.el.querySelector(".review").setAttribute("aria-expanded", "false");
+        refresh(job, item);
+        item.el.scrollIntoView({ block: "nearest" });
+      }
+      panel.querySelector(".skip").onclick = () => {
+        if (!job.writing && confirm("이 명함을 저장하지 않고 제외할까요?"))
+          finish(false);
+      };
+      panel.querySelector("form").onsubmit = async (e) => {
+        e.preventDefault();
+        if (job !== batch || job.writing || item.saved || !item.v[0].trim())
+          return;
+        const card = {
+          id: Date.now(),
+          cat: item.cat,
+          img: (item.useCrop ? item.crop : item.original) || "",
+          v: item.v.map((x) => x.trim()),
+        };
+        while (find(card.id)) card.id++;
+        if (
+          !confirm(
+            `${item.i + 1}번 · ${card.v[0]} 님의 명함을 ‘${card.cat}’에 저장할까요?`,
+          )
+        )
+          return;
+        job.writing = true;
+        panel
+          .querySelectorAll("input,select,textarea,button")
+          .forEach((x) => (x.disabled = true));
+        filter = "";
+        $("search").value = "";
+        const ok = await commit(
+          { ...S, cards: [card, ...S.cards] },
+          false,
+          true,
+        );
+        job.writing = false;
+        if (ok) finish(true);
+        else
+          panel
+            .querySelectorAll("input,select,textarea,button")
+            .forEach((x) => (x.disabled = false));
+      };
+      item.el.scrollIntoView({ block: "start" });
+    }
+    function newReader() {
+      let base = new URL(".", location.href).href;
+      return Tesseract.createWorker(["kor", "eng"], 1, {
+        workerPath: base + "worker.min.js",
+        corePath: base + "tesseract-core-lstm.wasm.js",
+        langPath: base.slice(0, -1),
+        gzip: false,
+        workerBlobURL: false,
+      });
+    }
+    async function recognize(source, w, active, retry) {
+      if (!active()) return;
+      const read = async (mode, canvas) => {
+        await w.setParameters({ tessedit_pageseg_mode: mode });
+        return (await w.recognize(canvas)).data.text;
+      };
+      const primary = await read("6", source);
+      if (!active()) return;
+      const first = identity(primary);
+      let raw = primary;
+      if (first.scores[0] < 70 || first.scores[2] < 70) {
+        retry();
+        try {
+          const gray = document.createElement("canvas");
+          const scale = Math.min(
+            2,
+            2000 / Math.max(source.width, source.height),
+          );
+          gray.width = source.width * scale;
+          gray.height = source.height * scale;
+          const ctx = gray.getContext("2d");
+          ctx.filter = "grayscale(100%) contrast(140%)";
+          ctx.drawImage(source, 0, 0, gray.width, gray.height);
+          const extra = await read("11", gray);
+          if (!active()) return;
+          raw += "\n" + extra;
+        } catch {
+          if (!active()) return;
+        }
+      }
+      const combined = identity(raw),
+        values = parse(primary),
+        other = parse(raw);
+      return {
+        raw,
+        v: values.map((x, i) => (i < 4 ? combined.result[i] : x || other[i])),
+      };
+    }
     async function scan(file) {
       if (!file) return;
       if (
@@ -1094,52 +1557,15 @@
         let source = resize(2000);
         img.close();
         $("status").textContent = "기기에서 글자를 읽고 있어요…";
-        let base = new URL(".", location.href).href;
-        worker ||= Tesseract.createWorker(["kor", "eng"], 1, {
-          workerPath: base + "worker.min.js",
-          corePath: base + "tesseract-core-lstm.wasm.js",
-          langPath: base.slice(0, -1),
-          gzip: false,
-          workerBlobURL: false,
-        });
-        let w = await worker;
-        if (!active()) return;
-        const read = async (mode, canvas) => {
-          await w.setParameters({ tessedit_pageseg_mode: mode });
-          return (await w.recognize(canvas)).data.text;
-        };
-        const primary = await read("6", source);
-        if (!active()) return;
-        const first = identity(primary);
-        let raw = primary;
-        if (first.scores[0] < 70 || first.scores[2] < 70) {
+        worker ||= newReader();
+        const data = await recognize(source, await worker, active, () => {
           $("status").textContent = "이름과 소속을 다시 확인하고 있어요…";
-          try {
-            const gray = document.createElement("canvas");
-            const scale = Math.min(
-              2,
-              2000 / Math.max(source.width, source.height),
-            );
-            gray.width = source.width * scale;
-            gray.height = source.height * scale;
-            const ctx = gray.getContext("2d");
-            ctx.filter = "grayscale(100%) contrast(140%)";
-            ctx.drawImage(source, 0, 0, gray.width, gray.height);
-            const extra = await read("11", gray);
-            if (!active()) return;
-            raw += "\n" + extra;
-          } catch {
-            if (!active()) return;
-          }
-        }
-        $("raw").value = raw;
-        const combined = identity(raw),
-          values = parse(primary),
-          other = parse(raw);
-        values.forEach((x, i) => {
-          let f = $("f" + i);
-          if (!f.value)
-            f.value = auto[i] = i < 4 ? combined.result[i] : x || other[i];
+        });
+        if (!active() || !data) return;
+        $("raw").value = data.raw;
+        data.v.forEach((x, i) => {
+          const f = $("f" + i);
+          if (!f.value) f.value = auto[i] = x;
         });
         $("status").textContent =
           !$("f0").value || !$("f2").value

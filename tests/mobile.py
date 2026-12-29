@@ -8,7 +8,7 @@ with sync_playwright() as p:
   t.goto('http://127.0.0.1:8999/')
   t.wait_for_selector('nav button')
   assert t.evaluate('document.body.scrollWidth')==width
-  t.tap('.primary');t.fill('#f0','홍길동');t.fill('#f4','010-0000-0000');t.tap('form button')
+  t.tap('.primary');t.get_by_text('1장 추가',exact=True).tap();t.fill('#f0','홍길동');t.fill('#f4','010-0000-0000');t.tap('form button')
   t.wait_for_selector('.open');t.wait_for_timeout(200)
   assert t.locator('.call').get_attribute('href')=='tel:01000000000'
   t.reload();t.wait_for_selector('.open')
